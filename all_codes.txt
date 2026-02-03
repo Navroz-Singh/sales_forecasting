@@ -1,0 +1,976 @@
+# File: .\app.py
+# laplace_sales_net/app.py
+
+import streamlit as st
+import torch
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from config import Config
+from src.model import LaplaceSalesNet
+from src.data_preprocessing import load_and_preprocess
+from src.utils import load_checkpoint, apply_spectral_norm
+
+# Page Config
+st.set_page_config(page_title="LaplaceSalesNet Demo", layout="wide")
+
+st.title("📊 LaplaceSalesNet: Continuous-Time Sales Forecasting")
+st.markdown("""
+This application demonstrates the **LaplaceSalesNet** architecture. 
+It models sales as a continuous function using **Neural Laplace Transforms** and **Time-Aware Attention**, 
+allowing for accurate forecasting even with irregular data patterns.
+""")
+
+# --- Sidebar Controls ---
+st.sidebar.header("Configuration")
+store_id = st.sidebar.selectbox("Select Store ID", range(1, 46)) 
+forecast_horizon = st.sidebar.slider("Forecast Horizon (Weeks)", 1, 12, 4)
+
+# --- Load Data & Model (Cached) ---
+@st.cache_resource
+def get_resources():
+    cfg = Config()
+    # Load Data
+    df, scaler = load_and_preprocess(cfg.DATA_PATH)
+    
+    # Load Model
+    model = LaplaceSalesNet(cfg)
+    
+    # --- CRITICAL FIX START ---
+    # Apply Spectral Norm to match the trained model structure
+    if cfg.USE_SPECTRAL_NORM:
+        model.apply(apply_spectral_norm)
+    # --- CRITICAL FIX END ---
+
+    load_checkpoint(cfg.MODEL_SAVE_PATH, model)
+    model.eval()
+    
+    return df, scaler, model, cfg
+
+try:
+    df, scaler, model, cfg = get_resources()
+    st.sidebar.success("Model & Data Loaded Successfully!")
+except Exception as e:
+    st.sidebar.error(f"Error loading resources: {e}")
+    st.stop()
+
+# --- Main Logic ---
+if st.sidebar.button("Generate Forecast"):
+    with st.spinner("Calculating Neural Laplace Transformation..."):
+        
+        # 1. Prepare Data for selected Store
+        store_df = df[df['store'] == store_id].copy()
+        
+        feature_cols = ['weekly_sales', 'day_of_week', 'month', 'isholiday', 'ma_4', 'ema', 't']
+        
+        last_sequence = store_df[feature_cols].values[-cfg.SEQ_LEN:]
+        
+        # Prepare Tensor
+        x = torch.tensor(last_sequence, dtype=torch.float32).unsqueeze(0) 
+        
+        # Prepare Target Times (Future)
+        last_t = last_sequence[-1, -1]
+        avg_time_step = (store_df['t'].iloc[-1] - store_df['t'].iloc[0]) / len(store_df)
+        
+        future_t = [last_t + (i+1)*avg_time_step for i in range(forecast_horizon)]
+        t_target = torch.tensor(future_t, dtype=torch.float32).unsqueeze(0)
+        
+        # 2. Predict
+        with torch.no_grad():
+            preds_norm = model(x, t_target).squeeze().numpy()
+            
+        # 3. Inverse Scaling
+        dummy_for_scale = np.zeros((len(preds_norm), 3))
+        dummy_for_scale[:, 0] = preds_norm
+        
+        preds_real = scaler.inverse_transform(dummy_for_scale)[:, 0]
+        
+        # Get Historical Sales (Real Scale)
+        hist_sales_norm = last_sequence[:, 0]
+        dummy_hist = np.zeros((len(hist_sales_norm), 3))
+        dummy_hist[:, 0] = hist_sales_norm
+        hist_sales_real = scaler.inverse_transform(dummy_hist)[:, 0]
+        
+        # --- Visualization ---
+        col1, col2 = st.columns([3, 1])
+        
+        with col1:
+            st.subheader(f"Sales Forecast for Store {store_id}")
+            
+            fig, ax = plt.subplots(figsize=(10, 5))
+            
+            hist_x = np.arange(len(hist_sales_real))
+            pred_x = np.arange(len(hist_sales_real), len(hist_sales_real) + len(preds_real))
+            
+            ax.plot(hist_x, hist_sales_real, label='Historical Sales', color='blue')
+            ax.plot(pred_x, preds_real, label='Laplace Forecast', color='red', linestyle='--', marker='o')
+            
+            ax.set_xlabel("Time Steps (Weeks)")
+            ax.set_ylabel("Sales ($)")
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            
+            st.pyplot(fig)
+            
+        with col2:
+            st.subheader("Forecast Metrics")
+            total_predicted = np.sum(preds_real)
+            avg_predicted = np.mean(preds_real)
+            
+            st.metric("Total Forecasted Sales", f"${total_predicted:,.2f}")
+            st.metric("Avg Weekly Sales", f"${avg_predicted:,.2f}")
+            
+            st.write("Predicted Values:")
+            st.dataframe(pd.DataFrame({"Week": range(1, forecast_horizon+1), "Sales": preds_real}))
+
+else:
+    st.info("Select a store and click 'Generate Forecast' to see the Neural Laplace model in action.")
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\config.py
+# laplace_sales_net/config.py
+
+import torch
+
+class Config:
+    # File Paths
+    DATA_PATH = "data/walmart.csv"
+    MODEL_SAVE_PATH = "saved_models/best_model.pth"
+    
+    # Data Parameters
+    SEQ_LEN = 30           # Lookback window (days/weeks)
+    PRED_LEN = 7           # Forecast horizon
+    TRAIN_SPLIT = 0.7
+    VAL_SPLIT = 0.15
+    TEST_SPLIT = 0.15
+    
+    # Model Architecture
+    INPUT_DIM = 7          # Sales + Day + Month + Holiday + MA + EMA + Time
+    LATENT_DIM = 32        # Output of Laplace Encoder
+    TRANSFORMER_HEADS = 8
+    TRANSFORMER_LAYERS = 2
+    TRANSFORMER_HIDDEN = 256
+    DROPOUT = 0.2
+    
+    # Training Hyperparameters
+    BATCH_SIZE = 64
+    LEARNING_RATE = 1e-4
+    EPOCHS = 50            
+    LAMBDA_SMOOTH = 0.1    
+    GAMMA = 0.95           
+    
+    DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+    # Spectral Normalization
+    USE_SPECTRAL_NORM = True
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\predict.py
+# laplace_sales_net/predict.py
+
+import argparse
+import torch
+import numpy as np
+import pandas as pd
+from config import Config
+from src.model import LaplaceSalesNet
+from src.data_preprocessing import load_and_preprocess
+from src.utils import load_checkpoint
+
+def predict(store_id, weeks):
+    cfg = Config()
+    
+    # Load Data (needed for context and scaling)
+    print("Loading data for context...")
+    df, scaler = load_and_preprocess(cfg.DATA_PATH)
+    
+    # Filter for specific store
+    store_df = df[df['store'] == store_id].copy()
+    if store_df.empty:
+        print(f"Error: Store ID {store_id} not found.")
+        return
+
+    # Get last sequence
+    feature_cols = ['weekly_sales', 'day_of_week', 'month', 'isholiday', 'ma_4', 'ema', 't']
+    last_sequence = store_df[feature_cols].values[-cfg.SEQ_LEN:]
+    
+    # Prepare Input Tensor
+    x = torch.tensor(last_sequence, dtype=torch.float32).unsqueeze(0).to(cfg.DEVICE)
+    
+    # Prepare Future Time
+    last_t = last_sequence[-1, -1]
+    avg_step = (store_df['t'].iloc[-1] - store_df['t'].iloc[0]) / len(store_df)
+    future_t = [last_t + (i+1)*avg_step for i in range(weeks)]
+    t_target = torch.tensor(future_t, dtype=torch.float32).unsqueeze(0).to(cfg.DEVICE)
+    
+    # Load Model
+    print("Loading model...")
+    model = LaplaceSalesNet(cfg).to(cfg.DEVICE)
+    checkpoint = load_checkpoint(cfg.MODEL_SAVE_PATH, model)
+    
+    if checkpoint is None:
+        print("Error: No trained model found. Run train.py first.")
+        return
+        
+    model.eval()
+    
+    # Predict
+    with torch.no_grad():
+        preds_norm = model(x, t_target).cpu().squeeze().numpy()
+        
+    # Inverse Scale
+    dummy = np.zeros((len(preds_norm), 3))
+    dummy[:, 0] = preds_norm
+    preds_real = scaler.inverse_transform(dummy)[:, 0]
+    
+    print(f"\n--- Forecast for Store {store_id} (Next {weeks} weeks) ---")
+    for i, val in enumerate(preds_real):
+        print(f"Week {i+1}: ${val:,.2f}")
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="LaplaceSalesNet Inference")
+    parser.add_argument("--store_id", type=int, default=1, help="Store ID to predict for")
+    parser.add_argument("--weeks", type=int, default=4, help="Number of weeks to forecast")
+    
+    args = parser.parse_args()
+    predict(args.store_id, args.weeks)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\train.py
+# laplace_sales_net/train.py
+
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from torch.utils.data import DataLoader
+from config import Config
+from src.data_preprocessing import load_and_preprocess
+from src.dataset import WalmartSalesDataset
+from src.model import LaplaceSalesNet
+from src.utils import save_checkpoint, apply_spectral_norm
+import numpy as np
+
+def train():
+    cfg = Config()
+    
+    # 1. Data Prep
+    df, scaler = load_and_preprocess(cfg.DATA_PATH)
+    
+    train_dataset = WalmartSalesDataset(df, cfg.SEQ_LEN, cfg.PRED_LEN, mode='train')
+    val_dataset = WalmartSalesDataset(df, cfg.SEQ_LEN, cfg.PRED_LEN, mode='val')
+    
+    train_loader = DataLoader(train_dataset, batch_size=cfg.BATCH_SIZE, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=cfg.BATCH_SIZE, shuffle=False)
+    
+    # 2. Model Setup
+    model = LaplaceSalesNet(cfg).to(cfg.DEVICE)
+    
+    # Apply Spectral Norm (Fix: This now works without error)
+    if cfg.USE_SPECTRAL_NORM:
+        model.apply(apply_spectral_norm)
+        print("Spectral Normalization applied to all Linear/Conv layers.")
+        
+    optimizer = optim.Adam(model.parameters(), lr=cfg.LEARNING_RATE)
+    scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=5, gamma=cfg.GAMMA)
+    
+    mse_criterion = nn.MSELoss()
+    
+    print("Starting Training...")
+    best_val_loss = float('inf')
+    
+    for epoch in range(cfg.EPOCHS):
+        model.train()
+        total_loss = 0
+        
+        for i, (x, y, t_target) in enumerate(train_loader):
+            x, y, t_target = x.to(cfg.DEVICE), y.to(cfg.DEVICE), t_target.to(cfg.DEVICE)
+            
+            optimizer.zero_grad()
+            preds = model(x, t_target)
+            loss = mse_criterion(preds, y)
+            
+            loss.backward()
+            optimizer.step()
+            total_loss += loss.item()
+            
+        # Validation
+        model.eval()
+        val_loss = 0
+        with torch.no_grad():
+            for x, y, t_target in val_loader:
+                x, y, t_target = x.to(cfg.DEVICE), y.to(cfg.DEVICE), t_target.to(cfg.DEVICE)
+                preds = model(x, t_target)
+                val_loss += mse_criterion(preds, y).item()
+        
+        val_loss /= len(val_loader)
+        scheduler.step()
+        
+        print(f"Epoch {epoch+1}/{cfg.EPOCHS} | Train Loss: {total_loss/len(train_loader):.5f} | Val Loss: {val_loss:.5f}")
+        
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            save_checkpoint(model, optimizer, epoch, val_loss, cfg.MODEL_SAVE_PATH)
+            print(">>> Saved Best Model")
+
+if __name__ == "__main__":
+    train()
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\dataset.py
+# laplace_sales_net/src/dataset.py
+
+import torch
+from torch.utils.data import Dataset
+import numpy as np
+
+class WalmartSalesDataset(Dataset):
+    def __init__(self, df, seq_len, pred_len, mode='train', split_ratios=(0.7, 0.15, 0.15)):
+        self.seq_len = seq_len
+        self.pred_len = pred_len
+        self.sequences = []
+        
+        stores = df['store'].unique()
+        
+        # Features: [Sales, Day, Month, Holiday, MA, EMA, Time_t]
+        feature_cols = ['weekly_sales', 'day_of_week', 'month', 'isholiday', 'ma_4', 'ema', 't']
+        
+        for store in stores:
+            store_data = df[df['store'] == store][feature_cols].values
+            n_samples = len(store_data)
+            
+            train_idx = int(n_samples * split_ratios[0])
+            val_idx = int(n_samples * (split_ratios[0] + split_ratios[1]))
+            
+            if mode == 'train':
+                data_slice = store_data[:train_idx]
+            elif mode == 'val':
+                data_slice = store_data[train_idx - seq_len : val_idx] 
+            else:
+                data_slice = store_data[val_idx - seq_len :]
+                
+            for i in range(len(data_slice) - seq_len - pred_len + 1):
+                x = data_slice[i : i + seq_len]
+                y = data_slice[i + seq_len : i + seq_len + pred_len, 0] # Target: Sales
+                t_target = data_slice[i + seq_len : i + seq_len + pred_len, 6] # Target Time
+                
+                self.sequences.append((x, y, t_target))
+                
+    def __len__(self):
+        return len(self.sequences)
+    
+    def __getitem__(self, idx):
+        x, y, t_target = self.sequences[idx]
+        return (
+            torch.tensor(x, dtype=torch.float32),
+            torch.tensor(y, dtype=torch.float32),
+            torch.tensor(t_target, dtype=torch.float32)
+        )
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\data_preprocessing.py
+# laplace_sales_net/src/data_preprocessing.py
+
+import pandas as pd
+import numpy as np
+from sklearn.preprocessing import MinMaxScaler
+
+def load_and_preprocess(csv_path):
+    """
+    Full pipeline: Load -> Clean -> Fill Missing -> Engineer Features -> Normalize
+    """
+    print("Loading data...")
+    df = pd.read_csv(csv_path)
+    
+    # Standardize Column Names
+    df.columns = [c.lower() for c in df.columns]
+    
+    # Convert Date
+    df['date'] = pd.to_datetime(df['date'])
+    
+    # Aggregate to Store Level
+    df = df.groupby(['store', 'date']).agg({
+        'weekly_sales': 'sum',
+        'isholiday': 'max'
+    }).reset_index()
+    
+    # Sort
+    df = df.sort_values(['store', 'date']).reset_index(drop=True)
+    
+    processed_dfs = []
+    
+    # Process per store to maintain temporal integrity
+    for store_id, group in df.groupby('store'):
+        group = group.copy()
+        
+        # 1. Handling Irregular Intervals
+        full_range = pd.date_range(start=group['date'].min(), end=group['date'].max(), freq='W-FRI')
+        group = group.set_index('date').reindex(full_range)
+        
+        # Imputation: Updated to use ffill() and bfill() instead of method=''
+        group['weekly_sales'] = group['weekly_sales'].ffill()
+        group['weekly_sales'] = group['weekly_sales'].interpolate(method='linear')
+        group['isholiday'] = group['isholiday'].fillna(False).astype(int)
+        group['store'] = store_id
+        
+        # Reset index
+        group = group.reset_index().rename(columns={'index': 'date'})
+        
+        # 2. Feature Engineering
+        group['day_of_week'] = group['date'].dt.dayofweek
+        group['month'] = group['date'].dt.month
+        
+        # Continuous Time t
+        t_min = group['date'].min().timestamp()
+        t_max = group['date'].max().timestamp()
+        group['t'] = (group['date'].apply(lambda x: x.timestamp()) - t_min) / (t_max - t_min + 1e-5)
+        
+        # Lag-Based Features
+        group['ma_4'] = group['weekly_sales'].rolling(window=4, min_periods=1).mean()
+        group['ema'] = group['weekly_sales'].ewm(alpha=0.5, adjust=False).mean()
+        
+        # Fill NaN from lags (Updated to bfill)
+        group = group.bfill()
+        
+        processed_dfs.append(group)
+        
+    final_df = pd.concat(processed_dfs, ignore_index=True)
+    
+    # 3. Normalization
+    scaler = MinMaxScaler()
+    cols_to_scale = ['weekly_sales', 'ma_4', 'ema']
+    final_df[cols_to_scale] = scaler.fit_transform(final_df[cols_to_scale])
+    
+    print(f"Data processed. Shape: {final_df.shape}")
+    return final_df, scaler
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\model.py
+# laplace_sales_net/src/model.py
+
+import torch
+import torch.nn as nn
+from .modules.laplace_encoder import NeuralLaplaceEncoder
+from .modules.time_aware_transformer import TimeAwareTransformer
+from .modules.decoder import LaplaceDecoder
+
+class LaplaceSalesNet(nn.Module):
+    def __init__(self, config):
+        super(LaplaceSalesNet, self).__init__()
+        
+        self.encoder = NeuralLaplaceEncoder(
+            input_dim=config.INPUT_DIM,
+            latent_dim=config.LATENT_DIM
+        )
+        
+        self.transformer = TimeAwareTransformer(
+            d_model=config.TRANSFORMER_HIDDEN,
+            nhead=config.TRANSFORMER_HEADS,
+            num_layers=config.TRANSFORMER_LAYERS,
+            dropout=config.DROPOUT
+        )
+        
+        self.decoder = LaplaceDecoder(
+            hidden_dim=config.TRANSFORMER_HIDDEN
+        )
+        
+    def forward(self, x, t_target):
+        # Extract normalized time 't' (last column)
+        t_input = x[:, :, -1:] 
+        
+        z = self.encoder(x)
+        memory = self.transformer(z, t_input)
+        output = self.decoder(memory, t_target)
+        
+        return output
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\utils.py
+# laplace_sales_net/src/utils.py
+
+import torch
+import torch.nn as nn
+from torch.nn.utils import spectral_norm
+import os
+
+def apply_spectral_norm(module):
+    """
+    Applies spectral normalization to Linear and Conv layers.
+    Used recursively via model.apply() in train.py.
+    """
+    if isinstance(module, (nn.Linear, nn.Conv1d, nn.Conv2d)):
+        # Check if the module already has the spectral norm hook to avoid errors
+        # if specifically re-running code in notebooks/interactive sessions
+        for k, hook in module._forward_pre_hooks.items():
+            if "SpectralNorm" in str(type(hook)):
+                return module
+        return spectral_norm(module)
+    return module
+
+def save_checkpoint(model, optimizer, epoch, loss, path):
+    torch.save({
+        'epoch': epoch,
+        'model_state_dict': model.state_dict(),
+        'optimizer_state_dict': optimizer.state_dict(),
+        'loss': loss,
+    }, path)
+
+def load_checkpoint(path, model, optimizer=None):
+    if not os.path.exists(path):
+        return None
+    checkpoint = torch.load(path, map_location=torch.device('cpu'))
+    model.load_state_dict(checkpoint['model_state_dict'])
+    if optimizer:
+        optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+    return checkpoint
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\__init__.py
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\modules\decoder.py
+# laplace_sales_net/src/modules/decoder.py
+
+import torch
+import torch.nn as nn
+
+class LaplaceDecoder(nn.Module):
+    def __init__(self, hidden_dim, output_dim=1):
+        super(LaplaceDecoder, self).__init__()
+        
+        # Refinement MLP
+        self.mlp = nn.Sequential(
+            nn.Linear(hidden_dim, 64),
+            nn.Tanh(),
+            nn.Linear(64, 32),
+            nn.Tanh()
+        )
+        
+        # Inverse Laplace Transform Approximation
+        self.reconstruction_layer = nn.Linear(32 + 1, output_dim) # +1 for t*
+        
+    def forward(self, memory, t_target):
+        context = memory[:, -1, :] # [Batch, Hidden]
+        latent_context = self.mlp(context) # [Batch, 32]
+        
+        predictions = []
+        for i in range(t_target.size(1)):
+            t_val = t_target[:, i].unsqueeze(1) # [Batch, 1]
+            combined = torch.cat([latent_context, t_val], dim=1)
+            pred = self.reconstruction_layer(combined)
+            predictions.append(pred)
+            
+        return torch.cat(predictions, dim=1)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\modules\laplace_encoder.py
+# laplace_sales_net/src/modules/laplace_encoder.py
+
+import torch
+import torch.nn as nn
+
+class NeuralLaplaceEncoder(nn.Module):
+    def __init__(self, input_dim, latent_dim):
+        super(NeuralLaplaceEncoder, self).__init__()
+        
+        # Standard definition (Spectral Norm applied globally in train.py)
+        self.net = nn.Sequential(
+            nn.Linear(input_dim, 128),
+            nn.ReLU(),
+            nn.Linear(128, 64),
+            nn.ReLU(),
+            nn.Linear(64, latent_dim)
+        )
+        
+    def forward(self, x):
+        z = self.net(x)
+        return z
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\modules\time_aware_transformer.py
+# laplace_sales_net/src/modules/time_aware_transformer.py
+
+import torch
+import torch.nn as nn
+
+class TimeAwareTransformer(nn.Module):
+    def __init__(self, d_model, nhead, num_layers, dropout=0.1):
+        super(TimeAwareTransformer, self).__init__()
+        
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model, 
+            nhead=nhead, 
+            dropout=dropout,
+            batch_first=True
+        )
+        self.transformer_encoder = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        
+        # Projection from Latent Dim (32) to Transformer Dim (256)
+        self.input_proj = nn.Linear(32, d_model) 
+        
+    def forward(self, src, t_emb):
+        x = self.input_proj(src)
+        
+        # Time-Awareness: Add time value to embedding
+        time_encoding = t_emb.expand(-1, -1, x.size(-1))
+        x = x + time_encoding
+        
+        output = self.transformer_encoder(x)
+        return output
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# File: .\src\modules\__init__.py
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
