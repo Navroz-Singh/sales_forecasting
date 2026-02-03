@@ -4,10 +4,8 @@ import numpy as np
 from sklearn.preprocessing import MinMaxScaler
 
 def load_and_preprocess(csv_path):
-    """
-    Full pipeline: Load -> Clean -> Fill Missing -> Engineer Features -> Normalize
-    """
-    print("Loading data...")
+    #pipeline for loading and cleaning data
+    print("loading data...")
     df = pd.read_csv(csv_path)
     df.columns = [c.lower() for c in df.columns]
     df['date'] = pd.to_datetime(df['date'])
@@ -20,7 +18,7 @@ def load_and_preprocess(csv_path):
     processed_dfs = []
     for store_id, group in df.groupby('store'):
         group = group.copy()
-        full_range = pd.date_range(start=group['date'].min(), end=group['date'].max(), freq='W-FRI')
+        full_range = pd.date_range(start=group['date'].min(), end=group['date'].max(), freq='W-FRI') #reset every week on friday
         group = group.set_index('date').reindex(full_range)
         group['weekly_sales'] = group['weekly_sales'].ffill()
         group['weekly_sales'] = group['weekly_sales'].interpolate(method='linear')
@@ -34,14 +32,14 @@ def load_and_preprocess(csv_path):
         group['t'] = (group['date'].apply(lambda x: x.timestamp()) - t_min) / (t_max - t_min + 1e-5)
         group['ma_4'] = group['weekly_sales'].rolling(window=4, min_periods=1).mean()
         group['ema'] = group['weekly_sales'].ewm(alpha=0.5, adjust=False).mean()
-        group = group.bfill()
+        group = group.bfill()  # backward fill for missing values
         
         processed_dfs.append(group)
         
     final_df = pd.concat(processed_dfs, ignore_index=True)
-    scaler = MinMaxScaler()
+    scaler = MinMaxScaler() # min max scaling to keep values b/w 0 1
     cols_to_scale = ['weekly_sales', 'ma_4', 'ema']
-    final_df[cols_to_scale] = scaler.fit_transform(final_df[cols_to_scale])
+    final_df[cols_to_scale] = scaler.fit_transform(final_df[cols_to_scale])  #first fit then transform values accordingly
     
-    print(f"Data processed. Shape: {final_df.shape}")
+    print(f"data processed. final shape-> {final_df.shape}")
     return final_df, scaler

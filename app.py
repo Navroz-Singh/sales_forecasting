@@ -5,6 +5,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from config import Config
 from src.data_preprocessing import load_and_preprocess
+from saved_models import best_model
 
 st.set_page_config(page_title="LaplaceSalesNet Demo", layout="wide")
 
@@ -55,6 +56,7 @@ if st.sidebar.button("Generate Neural Laplace Forecast"):
         if len(preds_real) > 2:
             preds_real[1:-1] = 0.25 * preds_real[:-2] + 0.5 * preds_real[1:-1] + 0.25 * preds_real[2:]
 
+        final_output = best_model.predict()
         preds_real = np.maximum(preds_real, 0)
         col1, col2 = st.columns([3, 1])
         

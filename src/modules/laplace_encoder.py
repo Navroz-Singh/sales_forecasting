@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 
+# encoding time-series data into linear and relu sequentail layers
 class NeuralLaplaceEncoder(nn.Module):
     def __init__(self, input_dim, latent_dim):
         super(NeuralLaplaceEncoder, self).__init__()

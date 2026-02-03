@@ -13,7 +13,7 @@ import time
 def train():
     cfg = Config()
     torch.manual_seed(42)
-    df, scaler = load_and_preprocess(cfg.DATA_PATH)
+    df, scaler = load_and_preprocess(cfg.DATA_PATH) #prepreocessing data
     train_dataset = WalmartSalesDataset(df, cfg.SEQ_LEN, cfg.PRED_LEN, mode='train')
     val_dataset = WalmartSalesDataset(df, cfg.SEQ_LEN, cfg.PRED_LEN, mode='val')
     
@@ -24,11 +24,12 @@ def train():
     if cfg.USE_SPECTRAL_NORM:
         model.apply(apply_spectral_norm)
         
+    # used adam optmizer
     optimizer = optim.Adam(model.parameters(), lr=cfg.LEARNING_RATE)
     scheduler = optim.lr_scheduler.StepLR(optimizer, step_size=20, gamma=cfg.GAMMA)
     mse_criterion = nn.MSELoss()
-    
-    print(f"Starting Training on {cfg.DEVICE}...")
+
+    print("training starting")
     best_val_loss = float('inf')
     
     for epoch in range(cfg.EPOCHS):
@@ -41,7 +42,7 @@ def train():
             y = y.to(cfg.DEVICE)
             t_target = t_target.to(cfg.DEVICE)
             
-            optimizer.zero_grad()
+            optimizer.zero_grad() # reset gradient to zero
             preds = model(x, t_target)
             loss = mse_criterion(preds, y)
             
@@ -62,12 +63,12 @@ def train():
         scheduler.step()
         
         elapsed = time.time() - start_time
-        print(f"Epoch {epoch+1}/{cfg.EPOCHS} | Train Loss: {total_loss/len(train_loader):.5f} | Val Loss: {val_loss:.5f} | Time: {elapsed:.1f}s")
+        print(f"epoch {epoch+1}/{cfg.EPOCHS} | train Loss: {total_loss/len(train_loader):.5f} | val Loss: {val_loss:.5f} | time: {elapsed:.1f}s")
         
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             save_checkpoint(model, optimizer, epoch, val_loss, cfg.MODEL_SAVE_PATH)
-            print("----> Saved Best Model")
+            print(">> saved best model")
 
 if __name__ == "__main__":
     train()

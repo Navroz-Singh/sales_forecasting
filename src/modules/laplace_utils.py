@@ -1,6 +1,9 @@
 import torch
 import numpy as np
 
+# simple laplace param points (get latent space points) and ilt functions
+
+
 def get_laplace_param_points(batch_size, time_points, n_terms, max_freq, device):
     sigma = 2.5
     omega = torch.linspace(-max_freq, max_freq, n_terms, device=device)

@@ -1,17 +1,18 @@
-
 import torch
 from torch.utils.data import Dataset
 import numpy as np
 
+#simpple dataset data extraction
 class WalmartSalesDataset(Dataset):
     def __init__(self, df, seq_len, pred_len, mode='train', split_ratios=(0.7, 0.15, 0.15)):
         self.seq_len = seq_len
         self.pred_len = pred_len
         self.sequences = []
         
-        stores = df['store'].unique()
+        stores = df['store'].unique() #keep only unique values
         feature_cols = ['weekly_sales', 'day_of_week', 'month', 'isholiday', 'ma_4', 'ema', 't']
         
+        #sliding window for all stores
         for store in stores:
             store_data = df[df['store'] == store][feature_cols].values
             n_samples = len(store_data)
@@ -30,7 +31,6 @@ class WalmartSalesDataset(Dataset):
                 x = data_slice[i : i + seq_len]
                 y = data_slice[i + seq_len : i + seq_len + pred_len, 0]
                 t_target = data_slice[i + seq_len : i + seq_len + pred_len, 6]
-                
                 self.sequences.append((x, y, t_target))
                 
     def __len__(self):

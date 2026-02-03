@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 
+# decoding complex values back into numerical values useful for prediction
 class LaplaceDecoder(nn.Module):
     def __init__(self, hidden_dim, output_dim=1):
         super(LaplaceDecoder, self).__init__()

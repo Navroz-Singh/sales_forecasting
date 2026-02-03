@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 
+# for making complex calculations
 class ComplexLinear(nn.Module):
     def __init__(self, in_features, out_features):
         super(ComplexLinear, self).__init__()
@@ -15,6 +16,7 @@ class ComplexLinear(nn.Module):
         
         return torch.complex(out_re, out_im)
 
+# get latent space (complex) representation
 class LaplaceRepresentation(nn.Module):
     def __init__(self, latent_dim, hidden_dim=64):
         super(LaplaceRepresentation, self).__init__()
